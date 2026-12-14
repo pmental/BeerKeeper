@@ -2,7 +2,7 @@
 #
 # requirements.txt lists this app's direct dependencies, with loose-enough
 # version pins that pip still has to resolve every transitive dependency
-# (Starlette via FastAPI, h11 via Uvicorn/HTTPX, certifi, idna, etc.) on its
+# (Starlette via FastAPI, h11 via Uvicorn/HTTPX2, certifi, idna, etc.) on its
 # own at install time - meaning two installs done months apart, or on two
 # different machines, could silently end up with a different transitive
 # tree, with no record here of what actually got installed or why it was
@@ -35,14 +35,14 @@ click==8.5.1
 cryptography==51.0.1
 dnspython==2.9.2
 email-validator==2.4.0
-fastapi==0.165.2
+fastapi==0.168.0
 frozenlist==1.8.0
 h11==0.16.0
-http_ece==1.2.1
-httpcore==1.0.9
+http_ece==1.2.2
+httpcore2==2.18.1
 httptools==0.9.0
-httpx==0.29.0
-idna==3.21
+httpx2==2.18.1
+idna==3.22
 itsdangerous==2.2.0
 joserfc==1.8.0
 multidict==7.2.1
@@ -60,11 +60,12 @@ PyYAML==6.0.4
 requests==2.34.2
 SQLAlchemy==2.1.10
 starlette==1.10.0
+truststore==0.10.5
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 urllib3==2.8.0
-uvicorn==0.56.0
-uvloop==0.23.0
+uvicorn==0.57.0
+uvloop==0.24.0
 watchfiles==1.3.0
 websockets==17.4
 yarl==1.25.1
