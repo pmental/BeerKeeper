@@ -1,12 +1,20 @@
+import contextlib
 import io
+import logging
 import os
 import sqlite3
 import tempfile
 import zipfile
+import zlib
 
 from app.database import DATA_DIR, DB_PATH
 
+log = logging.getLogger("cellar.backup")
+
 PENDING_RESTORE_PATH = os.path.join(DATA_DIR, ".pending_restore.zip")
+# Where a staged restore goes if it can't be applied at startup, so it
+# isn't retried on every start and is still there to look at.
+FAILED_RESTORE_PATH = os.path.join(DATA_DIR, ".failed_restore.zip")
 
 ZIP_DB_ENTRY = "cellar.db"
 
@@ -79,8 +87,11 @@ def validate_backup_zip(data: bytes) -> None:
 
     # ...then read with a hard ceiling anyway, since that header is just a
     # number in the archive and a crafted one can understate the truth.
-    with zf.open(ZIP_DB_ENTRY) as fh:
-        db_bytes = fh.read(MAX_DB_BYTES + 1)
+    try:
+        with zf.open(ZIP_DB_ENTRY) as fh:
+            db_bytes = fh.read(MAX_DB_BYTES + 1)
+    except (zipfile.BadZipFile, zlib.error, EOFError):
+        raise ValueError("That backup file is damaged (its contents don't match their checksum).")
     if len(db_bytes) > MAX_DB_BYTES:
         raise ValueError("The database inside that backup is too large to restore.")
     if not db_bytes.startswith(b"SQLite format 3\x00"):
@@ -116,10 +127,23 @@ def stage_restore(data: bytes) -> None:
     not applied to the live database. Swapping a SQLite file out from
     under an active connection pool is exactly the kind of thing that
     corrupts data; doing the swap at a clean startup, before any
-    connection is opened, is the safe way to do this."""
+    connection is opened, is the safe way to do this.
+
+    Written to a temporary name and renamed into place, so a crash or a
+    full disk mid-write can't leave a half-written archive to be applied.
+    """
     validate_backup_zip(data)
-    with open(PENDING_RESTORE_PATH, "wb") as f:
-        f.write(data)
+    tmp = PENDING_RESTORE_PATH + ".tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, PENDING_RESTORE_PATH)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(tmp)
+        raise
 
 
 def cancel_pending_restore() -> bool:
@@ -135,30 +159,44 @@ def has_pending_restore() -> bool:
 
 def apply_pending_restore_if_any() -> bool:
     """Called at startup, before any DB connection is opened anywhere else
-    in the app. Returns True if a restore was applied."""
+    in the app. Returns True if a restore was applied.
+
+    The current database isn't touched until the replacement is fully
+    written and checked. If anything goes wrong before that, the app
+    starts on the current database and the archive is set aside, rather
+    than failing on every start.
+    """
     if not os.path.exists(PENDING_RESTORE_PATH):
         return False
 
-    with open(PENDING_RESTORE_PATH, "rb") as f:
-        data = f.read()
-    zf = zipfile.ZipFile(io.BytesIO(data))
-
-    # Remove any WAL/SHM companion files for the CURRENT db first - they
-    # hold not-yet-checkpointed writes against the file being replaced,
-    # and would either corrupt or be silently misapplied against the new
-    # one otherwise.
-    for suffix in ("-wal", "-shm"):
-        stale = DB_PATH + suffix
-        if os.path.exists(stale):
-            os.remove(stale)
-
-    # Write-to-temp-then-atomic-replace rather than writing directly over
-    # the destination, so a process interrupted mid-write can't leave a
-    # half-written database behind.
     tmp_db = DB_PATH + ".restoring"
-    with open(tmp_db, "wb") as f:
-        f.write(zf.read(ZIP_DB_ENTRY))
-    os.replace(tmp_db, DB_PATH)
+    try:
+        with open(PENDING_RESTORE_PATH, "rb") as f:
+            data = f.read()
+        # Checked again rather than trusted from upload time: the archive
+        # has been sitting on disk since then.
+        validate_backup_zip(data)
+        with zipfile.ZipFile(io.BytesIO(data)) as zf, open(tmp_db, "wb") as f:
+            f.write(zf.read(ZIP_DB_ENTRY))
+            f.flush()
+            os.fsync(f.fileno())
+    except Exception as e:  # noqa: BLE001 - any failure means keeping the current database
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(tmp_db)
+        os.replace(PENDING_RESTORE_PATH, FAILED_RESTORE_PATH)
+        log.error(
+            "Kept the current database: the pending restore couldn't be applied (%s). The archive was moved to %s.",
+            str(e).rstrip(".") or type(e).__name__,
+            FAILED_RESTORE_PATH,
+        )
+        return False
 
+    # Only now, with the replacement ready: the WAL/SHM companion files hold
+    # not-yet-checkpointed writes against the database being replaced, and
+    # would corrupt or be misapplied to the new one if left in place.
+    for suffix in ("-wal", "-shm"):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(DB_PATH + suffix)
+    os.replace(tmp_db, DB_PATH)
     os.remove(PENDING_RESTORE_PATH)
     return True

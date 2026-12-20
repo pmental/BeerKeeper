@@ -47,10 +47,21 @@ def _hash_token(raw: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def revoke_reset_tokens(db: Session, user: models.User) -> None:
+    """Make every outstanding reset link for this user stop working.
+
+    Called whenever the password or the account email changes. A link
+    issued before that was sent for the old situation, and if it leaked
+    it shouldn't outlive the change meant to lock someone out. Not
+    committed here, so it lands in the same transaction as the change.
+    """
+    db.query(models.PasswordResetToken).filter(models.PasswordResetToken.user_id == user.id).delete()
+
+
 def _create_reset_token(db: Session, user: models.User) -> str:
     # A fresh request supersedes any previous outstanding one, so only the
     # most recently requested link is ever valid.
-    db.query(models.PasswordResetToken).filter(models.PasswordResetToken.user_id == user.id).delete()
+    revoke_reset_tokens(db, user)
     raw_token = secrets.token_urlsafe(32)
     db.add(
         models.PasswordResetToken(
@@ -168,6 +179,7 @@ def change_password(
     # why) so the new token can never be older than its own cutoff.
     now = models.utcnow().replace(microsecond=0)
     current_user.token_valid_after = now
+    revoke_reset_tokens(db, current_user)
     db.commit()
     token = create_access_token(current_user.id, current_user.username, issued_at=now)
     start_session(response, request, token)
@@ -205,6 +217,8 @@ def reset_password(request: Request, response: Response, payload: schemas.ResetP
     _require_password_change_enabled()
     token_hash = _hash_token(payload.token)
     reset = db.query(models.PasswordResetToken).filter(models.PasswordResetToken.token_hash == token_hash).first()
+    # A used link is deleted along with the user's others; `used` is only
+    # still set on links from before that.
     if not reset or reset.used or reset.expires_at < models.utcnow():
         raise HTTPException(status_code=400, detail="This reset link is invalid or has expired. Request a new one.")
 
@@ -215,7 +229,7 @@ def reset_password(request: Request, response: Response, payload: schemas.ResetP
     user.password_hash = hash_password(payload.new_password)
     now = models.utcnow().replace(microsecond=0)
     user.token_valid_after = now
-    reset.used = True
+    revoke_reset_tokens(db, user)
     db.commit()
     token = create_access_token(user.id, user.username, issued_at=now)
     start_session(response, request, token)

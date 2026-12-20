@@ -52,6 +52,29 @@ const Api = (() => {
     return data;
   }
 
+  // One file, as multipart. The fallback message covers a failure with no
+  // detail of its own; a 413 from the request size limit arrives as plain
+  // text, so it gets its own message.
+  async function uploadFile(path, file, fallback) {
+    const fd = new FormData();
+    fd.append("file", file);
+    const csrf = csrfToken();
+    const res = await fetch(path, {
+      method: "POST",
+      headers: csrf ? { "X-CSRF-Token": csrf } : {},
+      body: fd,
+      credentials: "same-origin",
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const message = (data && data.detail) || (res.status === 413 ? "That file is too large." : fallback);
+      const err = new Error(message);
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
   return {
     logout: () => request("POST", "/api/auth/logout"),
 
@@ -160,24 +183,7 @@ const Api = (() => {
       const match = disposition.match(/filename="?([^"]+)"?/);
       return { blob, filename: match ? match[1] : "breweries.csv" };
     },
-    async adminImportBreweries(file) {
-      const fd = new FormData();
-      fd.append("file", file);
-      const csrf = csrfToken();
-      const res = await fetch("/api/admin/breweries/import", {
-        method: "POST",
-        headers: csrf ? { "X-CSRF-Token": csrf } : {},
-        body: fd,
-        credentials: "same-origin",
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        const err = new Error((data && data.detail) || "Import failed.");
-        err.data = data;
-        throw err;
-      }
-      return data;
-    },
+    adminImportBreweries: (file) => uploadFile("/api/admin/breweries/import", file, "Import failed."),
 
     adminListBeers: (q) => request("GET", "/api/admin/beers" + (q ? `?q=${encodeURIComponent(q)}` : "")),
     adminCreateBeer: (payload) => request("POST", "/api/admin/beers", { body: payload }),
@@ -194,48 +200,14 @@ const Api = (() => {
       const match = disposition.match(/filename="?([^"]+)"?/);
       return { blob, filename: match ? match[1] : "beers.csv" };
     },
-    async adminImportBeers(file) {
-      const fd = new FormData();
-      fd.append("file", file);
-      const csrf = csrfToken();
-      const res = await fetch("/api/admin/beers/import", {
-        method: "POST",
-        headers: csrf ? { "X-CSRF-Token": csrf } : {},
-        body: fd,
-        credentials: "same-origin",
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        const err = new Error((data && data.detail) || "Import failed.");
-        err.data = data;
-        throw err;
-      }
-      return data;
-    },
+    adminImportBeers: (file) => uploadFile("/api/admin/beers/import", file, "Import failed."),
 
     adminListBeerStyles: (q) => request("GET", "/api/admin/beer-styles" + (q ? `?q=${encodeURIComponent(q)}` : "")),
     adminCreateBeerStyle: (payload) => request("POST", "/api/admin/beer-styles", { body: payload }),
     adminPatchBeerStyle: (id, payload) => request("PATCH", `/api/admin/beer-styles/${id}`, { body: payload }),
     adminDeleteBeerStyle: (id) => request("DELETE", `/api/admin/beer-styles/${id}`),
 
-    async adminUploadRestore(file) {
-      const fd = new FormData();
-      fd.append("file", file);
-      const csrf = csrfToken();
-      const res = await fetch("/api/admin/restore", {
-        method: "POST",
-        headers: csrf ? { "X-CSRF-Token": csrf } : {},
-        body: fd,
-        credentials: "same-origin",
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        const err = new Error((data && data.detail) || "Restore upload failed.");
-        err.data = data;
-        throw err;
-      }
-      return data;
-    },
+    adminUploadRestore: (file) => uploadFile("/api/admin/restore", file, "Restore upload failed."),
 
     browseCellars: () => request("GET", "/api/public/cellars"),
     recentActivity: () => request("GET", "/api/public/recent"),
@@ -257,23 +229,6 @@ const Api = (() => {
       return { blob, filename: match ? match[1] : "cellar-export.csv" };
     },
 
-    async importCellar(file) {
-      const fd = new FormData();
-      fd.append("file", file);
-      const csrf = csrfToken();
-      const res = await fetch("/api/cellar/import", {
-        method: "POST",
-        headers: csrf ? { "X-CSRF-Token": csrf } : {},
-        body: fd,
-        credentials: "same-origin",
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        const err = new Error((data && data.detail) || "Import failed.");
-        err.data = data;
-        throw err;
-      }
-      return data;
-    },
+    importCellar: (file) => uploadFile("/api/cellar/import", file, "Import failed."),
   };
 })();

@@ -65,7 +65,15 @@ async def lifespan(_app: FastAPI):
         sweep.cancel()
 
 
-app = FastAPI(title=config.APP_NAME, version=config.APP_VERSION, lifespan=lifespan)
+# Every request body is capped as it arrives. Upload routes raise the cap
+# for themselves (see app/uploads.py); everything else sends small JSON
+# or form bodies.
+app = FastAPI(
+    title=config.APP_NAME,
+    version=config.APP_VERSION,
+    lifespan=lifespan,
+    max_body_size=1024 * 1024,
+)
 
 # Only used to hold the short-lived state/nonce for the OIDC handshake (a
 # few seconds, during the redirect to and back from the identity provider).

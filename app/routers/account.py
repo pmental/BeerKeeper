@@ -7,6 +7,7 @@ from app.auth import verify_password
 from app.database import get_db
 from app.deps import get_current_user
 from app.email import is_smtp_enabled, send_email_safely
+from app.routers.auth import revoke_reset_tokens
 
 router = APIRouter(prefix="/api/account", tags=["account"])
 
@@ -38,6 +39,9 @@ def update_account(
 
     for field, value in data.items():
         setattr(current_user, field, value)
+    if changing_email:
+        # Any reset link in flight went to the old address.
+        revoke_reset_tokens(db, current_user)
     try:
         db.commit()
     except IntegrityError:

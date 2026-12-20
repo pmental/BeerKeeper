@@ -2,7 +2,7 @@ import csv
 import datetime as dt
 import io
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import func, or_
@@ -16,8 +16,9 @@ from app.deps import require_admin
 from app.crypto import encrypt_secret
 from app.csv_utils import csv_safe
 from app.email import is_smtp_enabled, resolve_smtp_settings, send_test_email, send_welcome_email
+from app.routers.auth import revoke_reset_tokens
 from app.routers.beers import _get_or_create_brewery
-from app.uploads import read_csv_upload, read_upload_limited
+from app.uploads import BoundedErrors, body_limit, first_validation_message, read_csv_upload, read_uploaded_file
 from app.url_utils import sanitize_url
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -186,6 +187,7 @@ def reset_password(
     # an admin is resetting someone else's password is a suspected
     # compromise, and leaving old tokens valid would defeat the point.
     user.token_valid_after = models.utcnow()
+    revoke_reset_tokens(db, user)
     db.commit()
     return {"ok": True}
 
@@ -231,13 +233,19 @@ def get_restore_status(_admin: models.User = Depends(require_admin)):
     return {"pending": backup.has_pending_restore()}
 
 
-@router.post("/restore")
-async def upload_restore(file: UploadFile = File(...), _admin: models.User = Depends(require_admin)):
+_RESTORE_MAX_BYTES = 200 * 1024 * 1024  # generous for db + styles
+_CATALOG_IMPORT_MAX_BYTES = 5 * 1024 * 1024
+# Well above the bundled brewery list, for admins loading a larger catalog.
+_CATALOG_IMPORT_MAX_ROWS = 100_000
+
+
+@router.post("/restore", max_body_size=body_limit(_RESTORE_MAX_BYTES))
+async def upload_restore(request: Request, _admin: models.User = Depends(require_admin)):
     """Validates and stages a restore - does NOT apply it immediately.
     See app/backup.py for why: swapping the live database file out from
     under active connections is exactly the kind of thing that corrupts
     data, so the actual swap happens at the next clean startup instead."""
-    data = await read_upload_limited(file, max_bytes=200 * 1024 * 1024)  # 200 MB - generous for db + styles
+    data = await read_uploaded_file(request, max_bytes=_RESTORE_MAX_BYTES)
     try:
         # Off the event loop: the integrity check reads the whole database.
         await run_in_threadpool(backup.stage_restore, data)
@@ -363,19 +371,23 @@ def export_breweries_admin(db: Session = Depends(get_db), _admin: models.User = 
     )
 
 
-@router.post("/breweries/import", response_model=schemas.AdminBreweryImportResult)
+@router.post(
+    "/breweries/import",
+    response_model=schemas.AdminBreweryImportResult,
+    max_body_size=body_limit(_CATALOG_IMPORT_MAX_BYTES),
+)
 async def import_breweries_admin(
-    file: UploadFile = File(...),
+    request: Request,
     db: Session = Depends(get_db),
     _admin: models.User = Depends(require_admin),
 ):
-    _, rows = await read_csv_upload(file, max_bytes=5 * 1024 * 1024)  # 5 MB - generous for a brewery list
+    _, rows = await read_csv_upload(request, max_bytes=_CATALOG_IMPORT_MAX_BYTES, max_rows=_CATALOG_IMPORT_MAX_ROWS)
     return await run_in_threadpool(_import_brewery_rows, db, rows)
 
 
 def _import_brewery_rows(db: Session, rows: list[dict]) -> schemas.AdminBreweryImportResult:
     created, skipped = 0, 0
-    errors = []
+    errors = BoundedErrors()
 
     for i, row in enumerate(rows, start=2):  # row 1 is the header
         name = (row.get("name") or "").strip()
@@ -383,19 +395,26 @@ def _import_brewery_rows(db: Session, rows: list[dict]) -> schemas.AdminBreweryI
             skipped += 1
             errors.append(f"Row {i}: missing name.")
             continue
-        existing = db.query(models.Brewery).filter(eq_unicode(models.Brewery.name, name)).first()
+        # The same rules as adding a brewery by hand.
+        try:
+            valid = schemas.BreweryIn(name=name, website=(row.get("website") or "").strip() or None)
+        except ValueError as e:
+            skipped += 1
+            errors.append(f"Row {i}: {first_validation_message(e)}")
+            continue
+        existing = db.query(models.Brewery).filter(eq_unicode(models.Brewery.name, valid.name)).first()
         if existing:
             skipped += 1
             continue
-        website = sanitize_url(row.get("website"))
-        db.add(models.Brewery(name=name, website=website))
+        website = sanitize_url(valid.website)
+        db.add(models.Brewery(name=valid.name, website=website))
         # The session doesn't autoflush, so without this the duplicate
         # check above wouldn't see a name added earlier in the same file.
         db.flush()
         created += 1
 
     db.commit()
-    return schemas.AdminBreweryImportResult(created=created, skipped=skipped, errors=errors[:20])
+    return schemas.AdminBreweryImportResult(created=created, skipped=skipped, errors=list(errors))
 
 
 def _beer_usage_count(db: Session, beer_id: int) -> int:
@@ -579,19 +598,23 @@ def export_beers_admin(db: Session = Depends(get_db), _admin: models.User = Depe
     )
 
 
-@router.post("/beers/import", response_model=schemas.AdminBreweryImportResult)
+@router.post(
+    "/beers/import",
+    response_model=schemas.AdminBreweryImportResult,
+    max_body_size=body_limit(_CATALOG_IMPORT_MAX_BYTES),
+)
 async def import_beers_admin(
-    file: UploadFile = File(...),
+    request: Request,
     db: Session = Depends(get_db),
     _admin: models.User = Depends(require_admin),
 ):
-    _, rows = await read_csv_upload(file, max_bytes=5 * 1024 * 1024)
+    _, rows = await read_csv_upload(request, max_bytes=_CATALOG_IMPORT_MAX_BYTES, max_rows=_CATALOG_IMPORT_MAX_ROWS)
     return await run_in_threadpool(_import_beer_rows, db, rows)
 
 
 def _import_beer_rows(db: Session, rows: list[dict]) -> schemas.AdminBreweryImportResult:
     created, skipped = 0, 0
-    errors = []
+    errors = BoundedErrors()
 
     for i, row in enumerate(rows, start=2):  # row 1 is the header
         name = (row.get("name") or "").strip()
@@ -599,6 +622,12 @@ def _import_beer_rows(db: Session, rows: list[dict]) -> schemas.AdminBreweryImpo
         if not name or not brewery_name:
             skipped += 1
             errors.append(f"Row {i}: missing name or brewery.")
+            continue
+        try:
+            schemas.BreweryIn(name=brewery_name)
+        except ValueError as e:
+            skipped += 1
+            errors.append(f"Row {i}: brewery {first_validation_message(e)}")
             continue
         brewery = _get_or_create_brewery(db, None, brewery_name)
 
@@ -616,7 +645,7 @@ def _import_beer_rows(db: Session, rows: list[dict]) -> schemas.AdminBreweryImpo
             )
         except ValueError as e:
             skipped += 1
-            errors.append(f"Row {i}: {str(e).splitlines()[0]}")
+            errors.append(f"Row {i}: {first_validation_message(e)}")
             continue
 
         existing = (
@@ -640,7 +669,7 @@ def _import_beer_rows(db: Session, rows: list[dict]) -> schemas.AdminBreweryImpo
         created += 1
 
     db.commit()
-    return schemas.AdminBreweryImportResult(created=created, skipped=skipped, errors=errors[:20])
+    return schemas.AdminBreweryImportResult(created=created, skipped=skipped, errors=list(errors))
 
 
 @router.get("/beer-styles", response_model=list[schemas.AdminBeerStyleOut])

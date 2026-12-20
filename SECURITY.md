@@ -14,7 +14,8 @@ audit trail.
 - Changing or resetting a password immediately invalidates any other
   token already issued for that account, so a leaked token stops working
   the moment the account is secured - not just when it naturally expires
-  (tokens last 14 days).
+  (tokens last 14 days). Outstanding password reset links stop working
+  too, as they do when the account's email changes.
 - The session token is held in an HttpOnly cookie, not browser storage,
   so a script running on the page can't read it. Requests that change
   data must also carry a CSRF token.
@@ -56,16 +57,19 @@ audit trail.
   schemes - a link is a real, if narrow, stored-XSS vector otherwise.
 - Additional response headers: `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`.
-- File uploads (CSV import, backup restore) are capped and read in
-  bounded chunks rather than loaded into memory unbounded.
+- Every request body has a size limit, and file uploads (CSV import,
+  backup restore) are only read once the sender is known to be allowed.
+  CSV imports also have a row limit.
 - Imported CSV rows are held to the same limits as data entered through
   the app; a row that fails is reported and skipped rather than stored.
-- Push notification endpoints must be public HTTPS addresses, so the
-  server can't be tricked into sending requests to private addresses on
-  the network it's running in.
+- Push notification endpoints must be public HTTPS addresses on the
+  standard port, so the server can't be tricked into sending requests to
+  private addresses on the network it's running in. Each account can
+  register up to 10 devices.
 - Full-instance backup restores are validated (integrity-checked, schema
   sanity-checked) before being accepted, and only ever applied at the
-  next clean startup - never against a live, in-use database.
+  next clean startup - never against a live, in-use database. If a staged
+  restore can't be applied, the current database is kept.
 - The SMTP password is encrypted at rest (a key derived from
   `CELLAR_SECRET_KEY`), so a leaked backup or a copy of just the
   database file doesn't expose it in plain text. This doesn't protect

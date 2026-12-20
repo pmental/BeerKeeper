@@ -76,7 +76,11 @@ def endpoint_rejection_reason(raw: str) -> "str | None":
     without a check an authenticated user could aim it at an internal
     service or cloud metadata address and use the sweep as a proxy. HTTPS
     alone isn't enough, since https:// to an internal host works too, so
-    the host is resolved and non-public addresses are refused.
+    the host is resolved and anything not publicly routable is refused,
+    including shared address space such as 100.64.0.0/10, which Tailscale
+    and carrier-grade NAT use. Only the standard HTTPS port is allowed:
+    every push service uses it, and other ports would let the sweep probe
+    arbitrary services on public hosts.
 
     Not an allowlist of vendor hostnames: vendors move their push
     infrastructure, and a stale allowlist would break real subscriptions.
@@ -96,13 +100,25 @@ def endpoint_rejection_reason(raw: str) -> "str | None":
     if not host:
         return "Push endpoint has no host."
     try:
+        port = parsed.port
+    except ValueError:
+        return "Push endpoint has an invalid port."
+    if port not in (None, 443):
+        return "Push endpoint must use the standard HTTPS port."
+    if parsed.username is not None or parsed.password is not None:
+        return "Push endpoint must not contain credentials."
+    try:
         infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
     except socket.gaierror:
         return "Push endpoint host could not be resolved."
     for info in infos:
         addr = ipaddress.ip_address(info[4][0])
+        # is_global alone isn't enough: Python counts the NAT64 prefix
+        # 64:ff9b::/96 as global, though it can reach any IPv4 address,
+        # including 127.0.0.1. is_reserved catches that one.
         if (
-            addr.is_private
+            not addr.is_global
+            or addr.is_private
             or addr.is_loopback
             or addr.is_link_local
             or addr.is_reserved

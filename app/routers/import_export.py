@@ -3,7 +3,7 @@ import datetime as dt
 import io
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, joinedload
@@ -15,7 +15,7 @@ from app.units import OZ_TO_ML
 from app.deps import get_current_user
 from app.routers.beers import _get_or_create_brewery
 from app.routers.cellar import find_matching_entry
-from app.uploads import read_csv_upload
+from app.uploads import BoundedErrors, body_limit, first_validation_message, read_csv_upload
 
 router = APIRouter(prefix="/api/cellar", tags=["import-export"])
 
@@ -295,31 +295,23 @@ def _validated_row(row: dict, unit_system: str) -> "tuple[schemas.CellarEntryIn 
     except ValueError as e:
         # Covers both Pydantic's ValidationError and a plain float()/int()
         # failure on a field that isn't a number at all.
-        return None, _first_validation_message(e)
+        return None, first_validation_message(e)
     return entry, None
 
 
-def _first_validation_message(e: Exception) -> str:
-    """One readable line out of a validation failure, rather than the
-    multi-line dump Pydantic produces."""
-    errors = getattr(e, "errors", None)
-    if callable(errors):
-        try:
-            first = errors()[0]
-            field = ".".join(str(p) for p in first.get("loc", ()) if p != "beer")
-            return f"{field or 'row'}: {first.get('msg', 'invalid value')}"
-        except Exception:  # noqa: BLE001
-            pass
-    return str(e).splitlines()[0]
+_IMPORT_MAX_BYTES = 10 * 1024 * 1024  # generous for any CSV
+# Far more bottles than anyone keeps, while bounding what a file of very
+# short rows can expand to once parsed.
+_IMPORT_MAX_ROWS = 20_000
 
 
-@router.post("/import")
+@router.post("/import", max_body_size=body_limit(_IMPORT_MAX_BYTES))
 async def import_cellar(
-    file: UploadFile = File(...),
+    request: Request,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    fieldnames, rows = await read_csv_upload(file, max_bytes=10 * 1024 * 1024)  # 10 MB - generous for any CSV
+    fieldnames, rows = await read_csv_upload(request, max_bytes=_IMPORT_MAX_BYTES, max_rows=_IMPORT_MAX_ROWS)
     # Every row costs a few queries, so a large file takes a while. Done in
     # a worker thread so it doesn't hold up everyone else's requests.
     return await run_in_threadpool(_import_rows, db, current_user, fieldnames, rows)
@@ -333,7 +325,7 @@ def _import_rows(db: Session, current_user: models.User, fieldnames: list[str], 
     # needing to know or pick which format they have.
     is_cellarbeer = _CELLARBEER_SIGNATURE_COLUMNS.issubset(set(fieldnames))
     created, merged, skipped = 0, 0, 0
-    errors = []
+    errors = BoundedErrors()
 
     for i, raw_row in enumerate(rows, start=2):  # row 1 is the header
         if is_cellarbeer:
@@ -414,4 +406,4 @@ def _import_rows(db: Session, current_user: models.User, fieldnames: list[str], 
         created += 1
 
     db.commit()
-    return {"created": created, "merged": merged, "skipped": skipped, "errors": errors[:20]}
+    return {"created": created, "merged": merged, "skipped": skipped, "errors": list(errors)}

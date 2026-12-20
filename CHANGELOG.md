@@ -1,5 +1,6 @@
 # Changelog
 
+- **0.106**: Security fixes: uploads and oversized requests from people who aren't signed in are refused before they're read, password reset links stop working once the password or email changes, and reminders can't be sent to private network addresses. Each account can register up to 10 devices for reminders, and a CSV import can have up to 20,000 rows. A backup restore that can't be applied keeps the current data in place. Minor fixes for admin imports.
 - **0.105**: Security updates for dependencies.
 - **0.104**: Security updates for dependencies.
 - **0.103**: Security updates for dependencies.
