@@ -104,15 +104,23 @@ def _find_or_create_user(
             db.refresh(user)
         return user, False
 
-    # First-time login for this OIDC identity. Link to a matching local
-    # account by email - but ONLY if the provider says that email is
-    # verified. Without that check, anyone able to set an arbitrary
-    # (unverified) email in their own profile at a permissive OIDC
-    # provider could claim someone else's existing local account just by
-    # matching its email address.
+    # First-time login for this OIDC identity. An email the provider
+    # hasn't verified is dropped altogether: at a permissive provider
+    # anyone can type someone else's address, and keeping it would link
+    # them to that person's local account, or tie the address to a new
+    # account and send its mail there.
+    if email and not email_verified:
+        log.warning(
+            "OIDC login: the provider didn't mark the email as verified, so the new account %r gets a "
+            "placeholder address. Set CELLAR_OIDC_TRUST_EMAIL=true if this provider's addresses can be trusted.",
+            preferred_username or sub,
+        )
+        email = None
+
+    # Link to a local account with the same (verified) email.
     existing = db.query(models.User).filter(models.User.email == email).first() if email else None
     if existing:
-        if email_verified and not existing.oidc_subject:
+        if not existing.oidc_subject:
             existing.oidc_subject = sub
             existing.oidc_issuer = config.OIDC_ISSUER
             if display_name:
@@ -122,10 +130,9 @@ def _find_or_create_user(
             db.commit()
             db.refresh(existing)
             return existing, False
-        # Either that email is already linked to a different OIDC
-        # identity, or it isn't verified - either way, don't link, and
-        # don't reuse the email for a new account either (it's already
-        # taken; the column's unique constraint would just reject it).
+        # That email is already linked to a different OIDC identity: don't
+        # link, and don't reuse the email for a new account either (the
+        # column's unique constraint would reject it).
         email = None
 
     base_username = _sanitize_username(preferred_username or (email.split("@")[0] if email else None))
@@ -199,10 +206,16 @@ async def oidc_callback(request: Request, background_tasks: BackgroundTasks):
         return RedirectResponse(f"{config.BASE_URL}/#/login?oidc_error=" + quote(message, safe=""))
 
     email = userinfo.get("email")
-    # `is True`, not bool(): some providers send the string "false", which
-    # is truthy. This gates linking to an existing local account by email
-    # (see _find_or_create_user), so an unverified email must never pass.
-    email_verified = userinfo.get("email_verified") is True
+    # Not bool(): some providers send these as strings, and the string
+    # "false" is truthy. This decides whether a new account keeps the
+    # email and whether it can link to a local account by it (see
+    # _find_or_create_user), so anything but an explicit true is unverified.
+    claimed = userinfo.get("email_verified")
+    email_verified = (
+        claimed is True
+        or (isinstance(claimed, str) and claimed.strip().lower() == "true")
+        or config.OIDC_TRUST_EMAIL
+    )
     preferred_username = userinfo.get("preferred_username") or userinfo.get("nickname")
     # "name" is the standard OIDC claim for a full display name, but not
     # every provider sends it even when it sends the pieces - fall back to

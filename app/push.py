@@ -69,6 +69,13 @@ def public_key_b64() -> str:
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
+# Plenty for every browser and device one person uses. Each one costs the
+# reminder sweep a request, and an endpoint that never answers costs it
+# the full timeout, so the number per account is capped (when subscribing,
+# and at startup for accounts that registered more before the cap).
+MAX_DEVICES_PER_USER = 10
+
+
 def endpoint_rejection_reason(raw: str) -> "str | None":
     """None if this endpoint looks safe to send to, else why not.
 
@@ -88,10 +95,14 @@ def endpoint_rejection_reason(raw: str) -> "str | None":
     Checked at subscribe time and again before each send, so a host that
     later resolves internally stops being sent to. Redirects are refused
     at send time, so the check can't be bypassed by a public endpoint that
-    redirects to an internal address. This doesn't fully
-    close DNS rebinding: pywebpush resolves the name again when it
-    connects, and closing that gap needs control of a socket the library
-    owns.
+    redirects to an internal address.
+
+    pywebpush resolves the name again when it connects, so a host that
+    switches to an internal address in between (DNS rebinding) gets a
+    connection attempt. It goes no further: the connection is HTTPS with
+    certificate checks, and an internal server can't present a valid
+    certificate for the attacker's hostname, so the handshake fails before
+    any request is sent.
     """
     parsed = urlparse(raw)
     if parsed.scheme != "https":

@@ -24,9 +24,11 @@ audit trail.
   spreading requests across many IPs can't be used to spam one inbox.
   Behind a proxy, the limit uses the address the proxy saw, so a forged
   `X-Forwarded-For` header can't be used to get around it.
-- OIDC account linking only auto-links to an existing local account when
-  the provider marks the email `email_verified` - an unverified email
-  claim can't be used to take over someone else's account.
+- An SSO login only uses an email the provider marks `email_verified`,
+  both for linking to an existing local account and for a new account's
+  address, so an unverified email claim can't be used to take over
+  someone's account or have mail sent to them. An admin can opt out for a
+  provider they trust (`CELLAR_OIDC_TRUST_EMAIL`).
 - OIDC identity is keyed on issuer *and* subject together, not subject
   alone - a provider's `sub` is only guaranteed unique within that
   provider, so switching OIDC providers can't collide a new provider's

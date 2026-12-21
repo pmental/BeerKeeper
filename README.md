@@ -1,6 +1,6 @@
 # BeerKeeper
 
-**Current version: 0.106.** See [CHANGELOG.md](CHANGELOG.md) for release history. Security measures are summarized in [SECURITY.md](SECURITY.md).
+**Current version: 0.107.** See [CHANGELOG.md](CHANGELOG.md) for release history. Security measures are summarized in [SECURITY.md](SECURITY.md).
 
 A self-hosted tracker for a beer cellar and fridge: bottles, tasting
 notes, drinking history, and trading. A single Python backend, a SQLite
@@ -123,6 +123,20 @@ regenerate it after changing `requirements.txt`.)
 The SQLite database and static assets need no separate setup: tables are
 created automatically on first boot.
 
+## Running the tests
+
+From the project folder:
+
+```bash
+pip install -r requirements-dev.txt
+pytest tests
+```
+
+The tests use throwaway data folders and local stand-ins for the SSO
+provider and push service, so they need no settings and leave your own
+data alone. See [tests/README.md](tests/README.md) for what's covered and
+for the optional browser test.
+
 ## Configuration
 
 | Variable            | Default          | Notes                                                                 |
@@ -139,6 +153,7 @@ created automatically on first boot.
 | `CELLAR_OIDC_CLIENT_ID` / `CELLAR_OIDC_CLIENT_SECRET` | *(none)* | From your provider's application/client registration. |
 | `CELLAR_OIDC_SCOPES` | `openid email profile` | Space-separated OAuth scopes to request. |
 | `CELLAR_OIDC_BUTTON_LABEL` | `Continue with SSO` | Text on the login page's SSO button. |
+| `CELLAR_OIDC_TRUST_EMAIL` | `false` | Set `true` to accept the provider's email addresses even when it doesn't mark them verified. See "OIDC / SSO" below. |
 | `CELLAR_BASE_URL`   | *(none)*          | This app's externally-reachable URL, no trailing slash. Required for OIDC and SMTP. |
 | `CELLAR_ADMIN_USERNAMES` | *(none)*     | Comma/whitespace-separated usernames to force-grant admin on every boot. |
 | `CELLAR_SMTP_HOST` / `CELLAR_SMTP_FROM_EMAIL` | *(none)* | Both required to enable outgoing email. |
@@ -161,6 +176,14 @@ Register `<CELLAR_BASE_URL>/api/auth/oidc/callback` as an allowed
 redirect URI with your provider. `CELLAR_OIDC_ISSUER` and `CELLAR_BASE_URL`
 need a scheme (`https://`/`http://`): if omitted, the app assumes
 `https://` and logs a warning.
+
+A new SSO account only keeps its email address if the provider marks it
+verified (`email_verified`). Without that, it gets a placeholder address
+and no email features, and the log says so. Some providers never send the
+claim, Microsoft Entra ID among them. If your provider is one of those and
+its users can't set an arbitrary address (for example a provider you run
+yourself), set `CELLAR_OIDC_TRUST_EMAIL=true`. That also lets a first SSO
+login link to an existing local account with the same email.
 
 ## Admin
 

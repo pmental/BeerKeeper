@@ -48,7 +48,7 @@ PASSWORD_CHANGE_ENABLED = _bool_env("CELLAR_PASSWORD_CHANGE_ENABLED", True)
 APP_NAME = "BeerKeeper"
 # The number after "0." goes up by one per release (0.98, 0.99, 0.100,
 # ...) until told to bump the major version instead.
-APP_VERSION = "0.106"
+APP_VERSION = "0.107"
 
 OIDC_ENABLED = _bool_env("CELLAR_OIDC_ENABLED", False)
 OIDC_ISSUER = _ensure_scheme(os.environ.get("CELLAR_OIDC_ISSUER", ""), "CELLAR_OIDC_ISSUER")
@@ -57,6 +57,13 @@ OIDC_CLIENT_SECRET = os.environ.get("CELLAR_OIDC_CLIENT_SECRET", "").strip()
 OIDC_SCOPES = os.environ.get("CELLAR_OIDC_SCOPES", "openid email profile").strip()
 OIDC_BUTTON_LABEL = os.environ.get("CELLAR_OIDC_BUTTON_LABEL", "Continue with SSO").strip()
 BASE_URL = _ensure_scheme(os.environ.get("CELLAR_BASE_URL", ""), "CELLAR_BASE_URL")
+# Treat every email the SSO provider sends as verified, even without an
+# email_verified claim saying so. Some providers never send one (Microsoft
+# Entra ID, OneLogin by default), and without it a new SSO account gets a
+# placeholder address and no email features. Only for a provider whose
+# users can't set an arbitrary address, such as one you run yourself: it
+# also lets a first SSO login link to a local account with the same email.
+OIDC_TRUST_EMAIL = _bool_env("CELLAR_OIDC_TRUST_EMAIL", False)
 
 if OIDC_ENABLED and not (OIDC_ISSUER and OIDC_CLIENT_ID and OIDC_CLIENT_SECRET and BASE_URL):
     warnings.warn(

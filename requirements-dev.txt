@@ -1,0 +1,6 @@
+# For running the tests in tests/. The app itself only needs
+# requirements-lock.txt.
+-r requirements-lock.txt
+pytest==9.2.0
+# Starlette's TestClient is built on HTTPX.
+httpx==0.29.0

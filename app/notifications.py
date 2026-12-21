@@ -14,12 +14,13 @@ import asyncio
 import datetime as dt
 import logging
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from app import models
 from app.database import SessionLocal
 from app.email import is_smtp_enabled, send_email
-from app.push import send_push
+from app.push import MAX_DEVICES_PER_USER, send_push
 
 log = logging.getLogger("cellar.notifications")
 
@@ -115,6 +116,37 @@ def _send_push(db: Session, user: models.User, entries) -> bool:
             log.info("Dropping expired push subscription %s", sub.id)
             db.delete(sub)
     return any_sent
+
+
+def trim_push_devices(db: Session) -> int:
+    """Keep every account to its newest MAX_DEVICES_PER_USER devices.
+
+    Subscribing enforces the cap already; this covers accounts that
+    registered more before it existed, which the sweep would otherwise
+    keep trying one by one. Runs at startup. Returns how many were removed.
+    """
+    over = (
+        db.query(models.PushSubscription.user_id)
+        .group_by(models.PushSubscription.user_id)
+        .having(func.count(models.PushSubscription.id) > MAX_DEVICES_PER_USER)
+        .all()
+    )
+    removed = 0
+    for (user_id,) in over:
+        surplus = (
+            db.query(models.PushSubscription)
+            .filter(models.PushSubscription.user_id == user_id)
+            .order_by(models.PushSubscription.created_at.desc(), models.PushSubscription.id.desc())
+            .offset(MAX_DEVICES_PER_USER)
+            .all()
+        )
+        for sub in surplus:
+            db.delete(sub)
+        removed += len(surplus)
+    if removed:
+        db.commit()
+        log.info("Removed %d push subscriptions over the per-account limit", removed)
+    return removed
 
 
 def run_sweep(db: Session, now: "dt.datetime | None" = None) -> dict:

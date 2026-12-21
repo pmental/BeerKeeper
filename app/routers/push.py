@@ -49,12 +49,6 @@ def vapid_key(_user: models.User = Depends(get_current_user)):
     return {"key": push.public_key_b64()}
 
 
-# Plenty for every browser and device one person uses. Each one costs the
-# reminder sweep a request, and an endpoint that never answers costs it
-# the full timeout, so the number per account is capped.
-MAX_DEVICES_PER_USER = 10
-
-
 @router.post("/subscribe")
 def subscribe(
     payload: SubscribeIn,
@@ -98,7 +92,7 @@ def subscribe(
         db.query(models.PushSubscription)
         .filter(models.PushSubscription.user_id == current_user.id, models.PushSubscription.endpoint != endpoint)
         .order_by(models.PushSubscription.created_at.desc(), models.PushSubscription.id.desc())
-        .offset(MAX_DEVICES_PER_USER - 1)
+        .offset(push.MAX_DEVICES_PER_USER - 1)
         .all()
     )
     for sub in surplus:
